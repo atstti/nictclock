@@ -1,0 +1,47 @@
+name: Diagnose released macOS application
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/diagnose-macos.yml]
+permissions:
+  contents: read
+jobs:
+  inspect-intel-release:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify exact published v0.1.1 Intel package
+        run: |
+          curl -fL --retry 2 -o Intel.zip https://github.com/atstti/nictclock/releases/download/v0.1.1/NICTAnalogClock-macOS-Intel.zip
+          curl -fL --retry 2 -o SHA256SUMS.txt https://github.com/atstti/nictclock/releases/download/v0.1.1/SHA256SUMS.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          expected = next(line.split()[0] for line in Path('SHA256SUMS.txt').read_text().splitlines() if line.endswith('NICTAnalogClock-macOS-Intel.zip'))
+          assert hashlib.sha256(Path('Intel.zip').read_bytes()).hexdigest() == expected
+          PY
+          ditto -x -k Intel.zip extracted
+      - name: Check bundle and nested-code signatures without changing files
+        continue-on-error: true
+        run: |
+          codesign --display --verbose=4 extracted/NICTAnalogClock.app
+          codesign --verify --deep --strict --verbose=4 extracted/NICTAnalogClock.app
+      - name: Gatekeeper assessment (unsigned distribution is expected to be rejected)
+        continue-on-error: true
+        run: spctl --assess --type execute --verbose=4 extracted/NICTAnalogClock.app
+      - name: Run exact published executable with native Cocoa platform
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          executable = Path('extracted/NICTAnalogClock.app/Contents/MacOS/NICTAnalogClock').resolve()
+          process = subprocess.run([str(executable), '--smoke-test'], cwd='/tmp', capture_output=True, text=True, timeout=30)
+          print('Native Cocoa exit code:', process.returncode)
+          print(process.stdout)
+          print(process.stderr)
+          if process.returncode:
+              raise SystemExit(1)
+          PY
